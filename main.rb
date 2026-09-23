@@ -4,7 +4,9 @@
 # IDAH Binary Mask Dataset Import Script
 #
 # Orchestrates the complete import workflow:
-# 1. Create dataset
+#
+# When --dataset-id is NOT provided:
+# 1. Create dataset with labeling configuration
 # 2. For each image/mask pair:
 #    a. Upload image to media service (returns resource key)
 #    b. Create entry using the media's resource key
@@ -14,6 +16,9 @@
 #       - shape_args: { points: [] }
 #       - category: <from --mask-category>
 #    e. Write each tile as a separate annotation_shape row
+#
+# When --dataset-id is provided, Step 1 is skipped and entries are
+# created directly in the specified dataset.
 #
 # Directory structure:
 #   dataset_folder/
@@ -54,6 +59,7 @@ options = {
   dataset_dir: nil,
   mask_category: nil,
   dataset_name: "Imported Dataset",
+  dataset_id: nil,
   insecure: false
 }
 
@@ -82,6 +88,10 @@ OptionParser.new do |opts|
 
   opts.on("--dataset-name NAME", "Name for the created dataset") do |v|
     options[:dataset_name] = v
+  end
+
+  opts.on("--dataset-id ID", "ID of an existing dataset. When provided, skips dataset creation and imports directly into this dataset.") do |v|
+    options[:dataset_id] = v
   end
 
   opts.on("--revert-mask", "Treat black pixels as mask and white as background (inverted from default)") do
@@ -219,34 +229,41 @@ puts "\nAuthenticating..."
 client.authenticate!
 puts "Authenticated successfully"
 
-# Build labeling_configuration with idah-image:mask tool type containing the category
-# This follows the IConfig/IShapeConfig structure used by the frontend
-labeling_configuration = {
-  "idah-image:mask" => {
-    values: [
-      { id: category_slug, label: options[:mask_category], color: "#9C1AB2", text_color: "#9C1AB2" }
-    ],
-    properties: [],
-    order: 1
+# ── Step 1: Resolve dataset ───────────────────────────────────────
+# If --dataset-id is provided, use it directly.
+# Otherwise, create a new dataset with the labeling configuration.
+
+if options[:dataset_id]
+  dataset_id = options[:dataset_id]
+  puts "\nUsing existing dataset: #{dataset_id}"
+else
+  # Build labeling_configuration with idah-image:mask tool type containing the category
+  # This follows the IConfig/IShapeConfig structure used by the frontend
+  labeling_configuration = {
+    "idah-image:mask" => {
+      values: [
+        { id: category_slug, label: options[:mask_category], color: "#9C1AB2", text_color: "#9C1AB2" }
+      ],
+      properties: [],
+      order: 1
+    }
   }
-}
 
-# ── Step 1: Create dataset with labeling configuration ─────────────────
+  puts "\nCreating dataset '#{options[:dataset_name]}'..."
+  dataset_response = client.create_dataset(
+    options[:project_id],
+    options[:dataset_name],
+    labeling_configuration: labeling_configuration
+  )
+  dataset_id = dataset_response.dig("data", "id")
+  abort "ERROR: Failed to create dataset" unless dataset_id
 
-puts "\nCreating dataset '#{options[:dataset_name]}'..."
-dataset_response = client.create_dataset(
-  options[:project_id],
-  options[:dataset_name],
-  labeling_configuration: labeling_configuration
-)
-dataset_id = dataset_response.dig("data", "id")
-abort "ERROR: Failed to create dataset" unless dataset_id
+  puts "Dataset created: #{dataset_id}"
 
-puts "Dataset created: #{dataset_id}"
-
-# Log the labeling config summary
-config = labeling_configuration["idah-image:mask"]
-puts "  Labeling config: idah-image:mask with #{config[:values]&.length || 0} category(ies)"
+  # Log the labeling config summary
+  config = labeling_configuration["idah-image:mask"]
+  puts "  Labeling config: idah-image:mask with #{config[:values]&.length || 0} category(ies)"
+end
 
 # ── Step 2: Import each image/mask pair ────────────────────────────────
 

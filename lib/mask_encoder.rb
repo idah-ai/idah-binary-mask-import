@@ -13,6 +13,7 @@ require "chunky_png"
 # The result is a hash containing metadata and per-tile RLE data.
 class MaskEncoder
   TILE_SIZE = 128
+  MASK_THRESHOLD = 128
 
   def initialize(rle_encoder = RleEncoder.new, revert: false)
     @rle_encoder = rle_encoder
@@ -117,13 +118,19 @@ class MaskEncoder
         g = ChunkyPNG::Color.g(pixel)
         b = ChunkyPNG::Color.b(pixel)
 
+        # Compute perceived brightness using luminance weights.
+        # This handles anti-aliased edges, compression artifacts, and
+        # grayscale PNGs robustly.
+        brightness = (0.299 * r + 0.587 * g + 0.114 * b).round
+
         if @revert
-          # Reverted mask: black pixels are the mask (1), non-zero is background (0)
-          value = (r == 0 && g == 0 && b == 0) ? 1 : 0
+          # Reverted mask: black pixels are the mask (1), white is background (0)
+          value = brightness < MASK_THRESHOLD ? 1 : 0
         else
-          # Normal mask: any non-zero pixel is mask (1), zero is background (0)
-          value = (r > 0 || g > 0 || b > 0) ? 1 : 0
+          # Normal mask: white pixels are the mask (1), black is background (0)
+          value = brightness >= MASK_THRESHOLD ? 1 : 0
         end
+
         tile[py * TILE_SIZE + px] = value
       end
     end
