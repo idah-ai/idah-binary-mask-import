@@ -98,7 +98,7 @@ class RleEncoder
       b0 = bytes[i]
       if b0 & 0x80 != 0
         raise ArgumentError, "Truncated RLE data" if i + 1 >= bytes.length
-        runs << ((b0 & 0x7f) << 8) | bytes[i + 1]
+        runs << (((b0 & 0x7f) << 8) | bytes[i + 1])
         i += 2
       else
         runs << b0
