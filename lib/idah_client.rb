@@ -14,7 +14,7 @@ require "rack/mime"
 #   2. Use the JWT as a Bearer token for all subsequent API calls
 class IdahClient
   def initialize(api_url:, api_key:, insecure: false)
-    @api_url = api_url
+    @api_url = api_url.to_s.sub(%r{/+\z}, "")
     @api_key = api_key
     @insecure = insecure
     @token = nil
@@ -112,6 +112,38 @@ class IdahClient
     post("/api/v1/dataset/entries", payload)
   end
 
+  # ── Dataset queries/updates (JSON:API) ───────────────────────────────
+
+  # Fetch a single dataset, including its labeling_configuration.
+  def show_dataset(dataset_id)
+    request(:get, "/api/v1/dataset/datasets/#{dataset_id}")
+  end
+
+  # Patch a dataset's attributes (e.g. labeling_configuration).
+  def update_dataset_attributes(dataset_id, attributes)
+    payload = {
+      data: {
+        type: "dataset:datasets",
+        id: dataset_id,
+        attributes: attributes
+      }
+    }
+    request(:patch, "/api/v1/dataset/datasets/#{dataset_id}", payload)
+  end
+
+  # ── Annotation listing (JSON:API) ────────────────────────────────────
+
+  # List the non-deleted annotations belonging to an entry.
+  # Filtering mirrors the frontend: `filter[entry_id]` + `filter[deleted]=false`.
+  def list_entry_annotations(entry_id)
+    query = URI.encode_www_form(
+      "filter[entry_id]" => entry_id,
+      "filter[deleted]" => "false",
+      "page[size]" => 1000
+    )
+    request(:get, "/api/v1/dataset/annotations?#{query}")
+  end
+
   # ── Annotation (JSON-RPC) ────────────────────────────────────────────
 
   def create_annotation(entry_id, shape_type:, shape_args: {}, category:, properties: {}, metadata: {}, id: nil)
@@ -137,6 +169,11 @@ class IdahClient
     json_rpc("write_shape", params)
   end
 
+  # Soft-delete an annotation (JSON-RPC).
+  def delete_annotation(annotation_id)
+    json_rpc("delete", { id: annotation_id })
+  end
+
   private
 
   def http_options
@@ -149,23 +186,40 @@ class IdahClient
     @token or raise "Not authenticated. Call authenticate! first."
   end
 
-  def post(path, payload)
+  # Generic JSON:API request (GET/POST/PATCH/DELETE).
+  # Returns the parsed JSON body (or nil for empty responses).
+  def request(method, path, payload = nil)
+    http_class = {
+      get: Net::HTTP::Get,
+      post: Net::HTTP::Post,
+      patch: Net::HTTP::Patch,
+      delete: Net::HTTP::Delete
+    }.fetch(method.to_sym)
+
     uri = URI("#{@api_url}#{path}")
-    request = Net::HTTP::Post.new(uri)
-    request["Content-Type"] = "application/vnd.api+json"
+    request = http_class.new(uri)
     request["Authorization"] = "Bearer #{bearer_token}"
-    request.body = JSON.generate(payload)
+    if payload
+      request["Content-Type"] = "application/vnd.api+json"
+      request.body = JSON.generate(payload)
+    end
 
     response = Net::HTTP.start(uri.hostname, uri.port, **http_options) do |http|
       http.request(request)
     end
 
-    body = JSON.parse(response.body)
     unless response.code.to_i >= 200 && response.code.to_i < 300
-      raise "API error #{response.code}: #{body}"
+      raise "API error #{response.code}: #{response.body}"
     end
 
-    body
+    return nil if response.body.nil? || response.body.strip.empty?
+
+    JSON.parse(response.body)
+  end
+
+  # POST helper kept for the original create_dataset/create_entry flows.
+  def post(path, payload)
+    request(:post, path, payload)
   end
 
   def json_rpc(method, params)

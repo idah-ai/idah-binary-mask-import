@@ -157,6 +157,78 @@ RSpec.describe IdahClient do
     end
   end
 
+  describe "#show_dataset" do
+    before { client.authenticate! }
+
+    it "sends a GET to /api/v1/dataset/datasets/:id" do
+      stub_request(:get, "#{api_url}/api/v1/dataset/datasets/ds-123")
+        .to_return(
+          status: 200,
+          body: { data: { id: "ds-123", attributes: { labeling_configuration: { "idah-image:mask" => { values: [] } } } } }.to_json,
+          headers: { "Content-Type" => "application/vnd.api+json" }
+        )
+
+      response = client.show_dataset("ds-123")
+      expect(response.dig("data", "id")).to eq("ds-123")
+      expect(response.dig("data", "attributes", "labeling_configuration")).to have_key("idah-image:mask")
+    end
+  end
+
+  describe "#update_dataset_attributes" do
+    before { client.authenticate! }
+
+    it "sends a PATCH with the JSON:API payload" do
+      stub_request(:patch, "#{api_url}/api/v1/dataset/datasets/ds-123")
+        .with { |req| JSON.parse(req.body).dig("data", "attributes").key?("labeling_configuration") }
+        .to_return(
+          status: 200,
+          body: { data: { id: "ds-123" } }.to_json,
+          headers: { "Content-Type" => "application/vnd.api+json" }
+        )
+
+      response = client.update_dataset_attributes("ds-123", labeling_configuration: { "idah-image:mask" => {} })
+      expect(response.dig("data", "id")).to eq("ds-123")
+    end
+  end
+
+  describe "#list_entry_annotations" do
+    before { client.authenticate! }
+
+    it "sends a GET to /api/v1/dataset/annotations with the entry filter" do
+      stub_request(:get, /annotations\?.*filter/)
+        .to_return(
+          status: 200,
+          body: { data: [{ id: "ann-1", attributes: { category: "join-de-grain" } }] }.to_json,
+          headers: { "Content-Type" => "application/vnd.api+json" }
+        )
+
+      response = client.list_entry_annotations("entry-456")
+      expect(response["data"].first["id"]).to eq("ann-1")
+
+      expect(
+        a_request(:get, %r{annotations\?.*filter%5Bentry_id%5D=entry-456}i)
+        .with { |req| req.uri.query.include?("filter%5Bdeleted%5D=false") }
+      ).to have_been_made.once
+    end
+  end
+
+  describe "#delete_annotation" do
+    before { client.authenticate! }
+
+    it "sends a JSON-RPC delete request" do
+      stub_request(:post, "#{api_url}/api/v1/dataset/annotations/_rpc")
+        .with { |req| JSON.parse(req.body).dig("params") == { "id" => "ann-789" } }
+        .to_return(
+          status: 200,
+          body: { result: { id: "ann-789", deleted_at: "2026-10-13 00:00:00 UTC" } }.to_json,
+          headers: { "Content-Type" => "application/json" }
+        )
+
+      result = client.delete_annotation("ann-789")
+      expect(result["deleted_at"]).to eq("2026-10-13 00:00:00 UTC")
+    end
+  end
+
   describe "authentication required for API calls" do
     it "raises if create_dataset is called before authenticate!" do
       unauthed_client = described_class.new(api_url: api_url, api_key: api_key)
